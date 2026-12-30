@@ -1,0 +1,4 @@
+venv/
+.env
+sentinel.db
+__pycache__/
