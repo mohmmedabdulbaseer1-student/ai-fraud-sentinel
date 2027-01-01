@@ -35,7 +35,7 @@ class FraudSentinel:
         # LAYER 2: Real-Time SQL Velocity Check (~3ms)
         velocity = get_recent_velocity(user_id, window_seconds=120)
 
-        # Fast-path ALLOW for normal, low-velocity human transactions (saves API cost & keeps latency <10ms)
+        # Fast-path ALLOW for normal, low-velocity human transactions
         if velocity["tx_count_2min"] == 0 and amount < 25000 and not is_new_device:
             verdict = FraudVerdict(
                 risk_score=5,
@@ -45,7 +45,7 @@ class FraudSentinel:
             log_transaction(user_id, recipient_id, amount, device_id, verdict.decision, verdict.risk_score, verdict.reason)
             return verdict
 
-        # LAYER 3: AI Behavioral Audit via Gemini + Pydantic (Triggered only on velocity spikes or anomalies)
+        # LAYER 3: AI Behavioral Audit via Gemini + Pydantic (With Fail-Safe Hold on Timeout/Error)
         prompt = f"""You are a real-time banking cybersecurity AI Sentinel. Analyze this payment request for signs of automated bot 'smurfing' (splitting large sums across multiple mule accounts rapidly) or account takeover.
 
 TRANSACTION DATA:
@@ -62,16 +62,24 @@ RULES:
 - If single high amount (>= ₹25,000) or new device without burst velocity, set decision to FREEZE_FOR_OTP (risk 50-80).
 - Otherwise set decision to ALLOW."""
 
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=FraudVerdict,
-                temperature=0.1
+        try:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=FraudVerdict,
+                    temperature=0.1
+                )
             )
-        )
-        verdict = FraudVerdict.model_validate_json(response.text)
+            verdict = FraudVerdict.model_validate_json(response.text)
+        except Exception as e:
+            # Fail-safe hold: never fail-open on an anomalous transaction if LLM times out
+            verdict = FraudVerdict(
+                risk_score=75,
+                decision="FREEZE_FOR_OTP",
+                reason=f"Fail-safe hold triggered: AI behavioral audit unavailable ({type(e).__name__})."
+            )
 
         # Automatically lock compromised account if AI blocks it
         if verdict.decision == "BLOCK":
