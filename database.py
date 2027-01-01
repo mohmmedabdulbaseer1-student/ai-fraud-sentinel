@@ -74,6 +74,24 @@ def get_recent_velocity(user_id: str, window_seconds: int = 120) -> dict:
         "unique_recipients_2min": unique_recipients
     }
 
+def get_active_otp_holds(user_id: str, window_seconds: int = 300) -> dict:
+    """Counts active FREEZE_FOR_OTP holds per user and globally in the last 5 minutes."""
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cutoff = (datetime.utcnow() - timedelta(seconds=window_seconds)).isoformat()
+    cursor.execute(
+        "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND decision = 'FREEZE_FOR_OTP' AND timestamp >= ?",
+        (user_id, cutoff)
+    )
+    user_holds = cursor.fetchone()[0]
+    cursor.execute(
+        "SELECT COUNT(*) FROM transactions WHERE decision = 'FREEZE_FOR_OTP' AND timestamp >= ?",
+        (cutoff,)
+    )
+    global_holds = cursor.fetchone()[0]
+    conn.close()
+    return {"user_holds": user_holds, "global_holds": global_holds}
+
 def log_transaction(user_id: str, recipient_id: str, amount: float, device_id: str, decision: str, risk_score: int, reason: str):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
